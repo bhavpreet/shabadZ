@@ -1,4 +1,3 @@
-// Package audio handles reading and processing audio files for fingerprinting.
 package audio
 
 import (
@@ -9,51 +8,40 @@ import (
 	"os"
 )
 
-// SampleFormat describes the encoding of audio samples.
 type SampleFormat int
 
 const (
-	// FormatU8 is unsigned 8-bit PCM.
-	FormatU8 SampleFormat = iota
-	// FormatS16LE is signed 16-bit little-endian PCM.
+	FormatU8    SampleFormat = iota
 	FormatS16LE
-	// FormatS32LE is signed 32-bit little-endian PCM.
 	FormatS32LE
-	// FormatF32LE is 32-bit float little-endian PCM.
 	FormatF32LE
 )
 
-// Info contains metadata about an audio file.
 type Info struct {
-	SampleRate  int
-	NumChannels int
+	SampleRate    int
+	NumChannels   int
 	BitsPerSample int
-	NumSamples  int64
-	Duration    float64 // seconds
+	NumSamples    int64
+	Duration      float64
 }
 
-// Decoder reads audio samples from a file.
 type Decoder struct {
-	info     Info
-	samples  []float64 // monophonic float samples normalized to [-1, 1]
+	info    Info
+	samples []float64
 }
 
-// ReadWAV reads a WAV file and decodes it into monophonic float64 samples.
 func ReadWAV(path string) (*Decoder, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open wav: %w", err)
 	}
 	defer f.Close()
-
 	return DecodeWAV(f)
 }
 
-// DecodeWAV decodes WAV data from a reader into monophonic float64 samples.
 func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 	var d Decoder
 
-	// Read RIFF header
 	var riff [4]byte
 	if _, err := io.ReadFull(r, riff[:]); err != nil {
 		return nil, fmt.Errorf("read riff: %w", err)
@@ -62,13 +50,11 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 		return nil, fmt.Errorf("not a RIFF file")
 	}
 
-	// Skip file size
 	var fileSize uint32
 	if err := binary.Read(r, binary.LittleEndian, &fileSize); err != nil {
 		return nil, fmt.Errorf("read file size: %w", err)
 	}
 
-	// Check WAVE tag
 	var wave [4]byte
 	if _, err := io.ReadFull(r, wave[:]); err != nil {
 		return nil, fmt.Errorf("read wave: %w", err)
@@ -77,7 +63,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 		return nil, fmt.Errorf("not a WAVE file")
 	}
 
-	// Parse chunks
 	var fmtFound bool
 	audioData := []byte{}
 
@@ -103,7 +88,7 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 			if err := binary.Read(r, binary.LittleEndian, &audioFormat); err != nil {
 				return nil, fmt.Errorf("read audio format: %w", err)
 			}
-			if audioFormat != 1 { // PCM
+			if audioFormat != 1 {
 				return nil, fmt.Errorf("unsupported audio format: %d (only PCM supported)", audioFormat)
 			}
 			if err := binary.Read(r, binary.LittleEndian, &d.info.NumChannels); err != nil {
@@ -115,7 +100,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 			}
 			d.info.SampleRate = int(sampleRate)
 
-			// Skip byte rate and block align
 			if _, err := io.ReadFull(r, make([]byte, 6)); err != nil {
 				return nil, fmt.Errorf("skip byte rate/block align: %w", err)
 			}
@@ -126,7 +110,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 			}
 			d.info.BitsPerSample = int(bitsPerSample)
 
-			// Skip any extra fmt data
 			remaining := int64(chunkSize) - 16
 			if remaining > 0 {
 				if _, err := io.ReadFull(r, make([]byte, remaining)); err != nil {
@@ -141,7 +124,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 			}
 
 		default:
-			// Skip unknown chunks
 			if _, err := io.ReadFull(r, make([]byte, chunkSize)); err != nil {
 				return nil, fmt.Errorf("skip chunk %s: %w", string(chunkID[:]), err)
 			}
@@ -155,7 +137,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 		return nil, fmt.Errorf("no data chunk found")
 	}
 
-	// Decode samples based on format
 	var rawSamples []float64
 	bytesPerSample := d.info.BitsPerSample / 8
 	totalSamples := len(audioData) / bytesPerSample
@@ -176,7 +157,6 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 		}
 	}
 
-	// Convert to mono if stereo
 	if d.info.NumChannels > 1 {
 		mono := make([]float64, len(rawSamples)/d.info.NumChannels)
 		for i := 0; i < len(mono); i++ {
@@ -197,19 +177,11 @@ func DecodeWAV(r io.ReadSeeker) (*Decoder, error) {
 	return &d, nil
 }
 
-// Samples returns the decoded monophonic samples.
-func (d *Decoder) Samples() []float64 { return d.samples }
+func (d *Decoder) Samples() []float64   { return d.samples }
+func (d *Decoder) SampleRate() int      { return d.info.SampleRate }
+func (d *Decoder) Duration() float64    { return d.info.Duration }
+func (d *Decoder) NumSamples() int64    { return d.info.NumSamples }
 
-// SampleRate returns the sample rate in Hz.
-func (d *Decoder) SampleRate() int { return d.info.SampleRate }
-
-// Duration returns the audio duration in seconds.
-func (d *Decoder) Duration() float64 { return d.info.Duration }
-
-// NumSamples returns the number of samples.
-func (d *Decoder) NumSamples() int64 { return d.info.NumSamples }
-
-// Resample performs simple linear resampling to a target sample rate.
 func (d *Decoder) Resample(targetRate int) {
 	if d.info.SampleRate == targetRate {
 		return
@@ -233,7 +205,6 @@ func (d *Decoder) Resample(targetRate int) {
 	d.info.Duration = float64(len(d.samples)) / float64(targetRate)
 }
 
-// ApplyHighpass filters out frequencies below cutoff Hz using a simple RC filter.
 func (d *Decoder) ApplyHighpass(cutoffHz float64) {
 	rc := 1.0 / (2 * math.Pi * cutoffHz)
 	dt := 1.0 / float64(d.info.SampleRate)
